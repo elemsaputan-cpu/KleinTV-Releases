@@ -110,13 +110,27 @@
   </div>
 
   <div class="box">
-    <b>Private default playlist</b>
-    <div class="meta">Use a DIFFERENT activation code for each app: a different code opens a different playlist. The default playlist is stored privately in your database. Only someone who types your activation code in the app's "Add your M3U" box can load it. Nothing about it is shown in the app.</div>
+    <b>Private default playlist (typed code)</b>
+    <div class="meta">Use a DIFFERENT activation code for each app: a different code opens a different playlist. Everything below is stored privately in your database under a key that only the code can produce. Nothing about it is inside the app. One code can open MANY playlists at once (any mix of uploaded files and online links) plus one or more EPG (programme guide) sources. All of them are joined into one channel list in the app.</div>
     <label>Activation code (typed here, never saved)</label>
     <input id="vCode" type="password" autocomplete="off" placeholder="the code users type in the Add M3U box">
-    <label>Playlist file (.m3u / .m3u8 / .txt)</label>
-    <input id="vFile" type="file" onchange="vFile()">
-    <div class="meta" id="vInfo">No playlist selected.</div>
+    <div class="row"><button class="gray" onclick="vLoad()">Load what is already saved for this code</button></div>
+
+    <label>Add playlist FILE(S) (.m3u / .m3u8 / .txt). You can pick several at once, and repeat.</label>
+    <input id="vFile" type="file" multiple onchange="vFiles('items')">
+
+    <label>Add playlist LINK (an online M3U)</label>
+    <div class="row" style="margin-top:4px"><input id="vLink" placeholder="https://example.com/list.m3u" style="flex:1;min-width:200px"><button onclick="vAddLink('items')">Add link</button></div>
+
+    <label>Add EPG LINK (XMLTV .xml or .xml.gz, for the INFO programme guide)</label>
+    <div class="row" style="margin-top:4px"><input id="vEpgLink" placeholder="https://example.com/epg.xml.gz" style="flex:1;min-width:200px"><button onclick="vAddLink('epg')">Add EPG link</button></div>
+
+    <label>Add EPG FILE(S) (.xml). Big guides are better added as a link.</label>
+    <input id="vEpgFile" type="file" multiple onchange="vFiles('epg')">
+
+    <div class="meta" style="margin-top:12px"><b>To be published for this code:</b></div>
+    <div id="vList"></div>
+    <div class="meta" id="vInfo">Nothing added yet.</div>
     <div class="row">
       <button class="ok" onclick="vPublish()">Publish private playlist</button>
       <button class="no" onclick="vDelete()">Delete private playlist</button>
@@ -306,9 +320,9 @@ function saveUpdate(){
 }
 
 // ---- private default playlist (stored under sha256("vault:"+code), which only the code can produce)
-var VP='';
-function vShow(){var n=(VP.match(/#EXTINF/gi)||[]).length;$('vInfo').textContent=VP?('Ready: '+n+' channels, '+Math.round(VP.length/1024)+' KB.'):'No playlist selected.'}
-function vFile(){var f=$('vFile').files[0];if(!f)return;var r=new FileReader();r.onload=function(){VP=String(r.result||'');vShow()};r.readAsText(f)}
+// Saved as ONE text value: {"v":2,"items":[{t:"text"|"url",d:...}],"epg":[{t:"text"|"url",d:...}]}
+var VI=[],VE=[];
+function vCount(t){return (String(t).match(/#EXTINF/gi)||[]).length}
 function vKey(code){
   if(!(window.crypto&&crypto.subtle))return Promise.reject(new Error('This browser cannot compute the key. Use Chrome or Edge.'));
   var d=new TextEncoder().encode('vault:'+code.trim());
@@ -316,14 +330,79 @@ function vKey(code){
     return Array.prototype.map.call(new Uint8Array(b),function(x){return ('0'+x.toString(16)).slice(-2)}).join('');
   });
 }
+function vPayload(){return JSON.stringify({v:2,items:VI,epg:VE})}
+function vRender(){
+  var box=$('vList');box.innerHTML='';
+  function add(arr,kind,title){
+    arr.forEach(function(it,idx){
+      var c=document.createElement('div');c.className='card';
+      var b=document.createElement('b');
+      var what=(it.t==='url')?'link':'file';
+      b.textContent=title+' '+what+(it.n?': '+it.n:'');
+      c.appendChild(b);
+      var m=document.createElement('div');m.className='meta';
+      if(it.t==='url')m.textContent=it.d;
+      else m.textContent=(kind==='items'?(vCount(it.d)+' channels, '):'')+Math.round(it.d.length/1024)+' KB';
+      c.appendChild(m);
+      var r=document.createElement('div');r.className='row';
+      var rm=document.createElement('button');rm.className='no sm';rm.textContent='Remove';
+      rm.onclick=function(){arr.splice(idx,1);vRender()};
+      r.appendChild(rm);c.appendChild(r);box.appendChild(c);
+    });
+  }
+  add(VI,'items','Playlist');
+  add(VE,'epg','EPG');
+  var size=vPayload().length;
+  var ch=0;VI.forEach(function(it){if(it.t==='text')ch+=vCount(it.d)});
+  $('vInfo').textContent=(VI.length||VE.length)?(VI.length+' playlist(s), '+VE.length+' EPG source(s), about '+Math.round(size/1024)+' KB of 4000 KB'+(ch?(', '+ch+' channels in uploaded files (links are counted by the app)'):'')+'.'):'Nothing added yet.';
+}
+function vFiles(which){
+  var inp=$(which==='epg'?'vEpgFile':'vFile');var fs=Array.prototype.slice.call(inp.files||[]);
+  if(!fs.length)return;
+  var jobs=fs.map(function(f){
+    return new Promise(function(res){
+      if(/\.gz$/i.test(f.name)){say('"'+f.name+'" is compressed. Put compressed guides online and add them as an EPG LINK instead.');res(null);return}
+      var r=new FileReader();r.onload=function(){res({t:'text',n:f.name,d:String(r.result||'')})};r.onerror=function(){res(null)};r.readAsText(f);
+    });
+  });
+  Promise.all(jobs).then(function(list){
+    list.forEach(function(it){
+      if(!it)return;
+      if(which==='items'){
+        if(it.d.toUpperCase().indexOf('#EXTINF')<0){say('"'+it.n+'" has no channels, so it was skipped.');return}
+        VI.push(it);
+      }else VE.push(it);
+    });
+    inp.value='';vRender();
+  });
+}
+function vAddLink(which){
+  var el=$(which==='epg'?'vEpgLink':'vLink');var u=el.value.trim();
+  if(!/^https?:\/\//i.test(u)){say('The link must start with http:// or https://');return}
+  (which==='epg'?VE:VI).push({t:'url',d:u});
+  el.value='';say('');vRender();
+}
+function vLoad(){
+  var code=$('vCode').value;
+  if(!code.trim()){say('Type the activation code first.');return}
+  vKey(code).then(function(k){return api('GET','/vault/'+k)}).then(function(v){
+    if(v===null||v===undefined){VI=[];VE=[];vRender();say('Nothing is saved for this code yet.');return}
+    var t=String(v).replace(/^\s+/,'');
+    if(t.charAt(0)==='{'){
+      var o=JSON.parse(t);VI=o.items||[];VE=o.epg||[];
+    }else{VI=[{t:'text',n:'saved playlist',d:String(v)}];VE=[]}
+    vRender();say('Loaded. Add or remove things, then press Publish.');
+  }).catch(function(e){say('Error: '+e.message)});
+}
 function vPublish(){
   var code=$('vCode').value;
   if(!code.trim()){say('Type the activation code first.');return}
-  if(!VP||VP.toUpperCase().indexOf('#EXTINF')<0){say('Choose a playlist file or import the public playlist first.');return}
-  if(VP.length>4000000){say('The playlist is too large (maximum about 4 MB).');return}
-  if(!confirm('Publish this playlist as the private default playlist?'))return;
-  vKey(code).then(function(k){return api('PUT','/vault/'+k,VP)})
-    .then(function(){say('Private playlist published. Anyone who types the code in the app now gets it.')})
+  if(!VI.length){say('Add at least one playlist file or link first.');return}
+  var body=vPayload();
+  if(body.length>4000000){say('Too much data (maximum about 4 MB). Put big files online and add them as links.');return}
+  if(!confirm('Publish '+VI.length+' playlist(s) and '+VE.length+' EPG source(s) as the private default for this code?'))return;
+  vKey(code).then(function(k){return api('PUT','/vault/'+k,body)})
+    .then(function(){say('Private playlist published. Anyone who types the code in the app now gets all of it.')})
     .catch(function(e){say('Error: '+e.message)});
 }
 function vDelete(){
@@ -331,7 +410,7 @@ function vDelete(){
   if(!code.trim()){say('Type the activation code first.');return}
   if(!confirm('Delete the private playlist for this code? Users who type it will no longer get a playlist.'))return;
   vKey(code).then(function(k){return api('DELETE','/vault/'+k)})
-    .then(function(){say('Private playlist deleted.')}).catch(function(e){say('Error: '+e.message)});
+    .then(function(){VI=[];VE=[];vRender();say('Private playlist deleted.')}).catch(function(e){say('Error: '+e.message)});
 }
 setInterval(function(){if(S.token&&!$('panel').classList.contains('hide')&&S.tab==='o')load()},60000);
 </script>
