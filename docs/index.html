@@ -56,7 +56,7 @@
     <button id="tabO" class="on" onclick="setTab('o')">Online</button>
     <button id="tabA" onclick="setTab('a')">All devices</button>
     <button id="tabB" onclick="setTab('b')">Blocked</button>
-    <button class="gray" onclick="load()">Refresh</button>
+    <button class="gray" onclick="load();cLoad()">Refresh</button>
     <button class="gray" onclick="signOut()">Sign out</button>
   </div>
   <input id="q" placeholder="Search nickname, model or device ID" oninput="render()" style="margin-top:12px">
@@ -110,10 +110,21 @@
   </div>
 
   <div class="box">
+    <b>Saved codes</b>
+    <div class="meta">Press Edit to open a code. Only you, signed in, can see this list.</div>
+    <input id="cq" placeholder="Search name or code" oninput="cRender()" style="margin-top:8px">
+    <div id="cList"></div>
+    <div class="meta" id="cInfo">Loading…</div>
+  </div>
+
+  <div class="box" id="vBox">
     <b>Private default playlist (typed code)</b>
     <div class="meta">Use a DIFFERENT activation code for each app: a different code opens a different playlist. Everything below is stored privately in your database under a key that only the code can produce. Nothing about it is inside the app. One code can open MANY playlists at once (any mix of uploaded files and online links) plus one or more EPG (programme guide) sources. All of them are joined into one channel list in the app.</div>
-    <label>Activation code (typed here, never saved)</label>
+    <label>Activation code (saved to your private Saved codes list when you Load or Publish)</label>
     <input id="vCode" type="password" autocomplete="off" placeholder="the code users type in the Add M3U box">
+    <label class="row" style="margin-top:6px"><input type="checkbox" style="width:auto" onchange="$('vCode').type=this.checked?'text':'password'"> Show code</label>
+    <label>Name or note for this code (optional)</label>
+    <input id="vName" maxlength="60" placeholder="e.g. Family, KleinTV main">
     <div class="row"><button class="gray" onclick="vLoad()">Load what is already saved for this code</button></div>
 
     <label>Add playlist FILE(S) (.m3u / .m3u8 / .txt). You can pick several at once, and repeat.</label>
@@ -159,10 +170,10 @@ function signIn(){
     if(!j.idToken){say('Sign-in failed: '+((j.error&&j.error.message)||'unknown error'));return}
     S.token=j.idToken;S.refresh=j.refreshToken;S.exp=Date.now()+(parseInt(j.expiresIn,10)-120)*1000;
     try{localStorage.setItem('kt_db',S.db);localStorage.setItem('kt_key',S.key);localStorage.setItem('kt_email',email)}catch(e){}
-    $('pw').value='';$('login').classList.add('hide');$('panel').classList.remove('hide');say('');load();
+    $('pw').value='';$('login').classList.add('hide');$('panel').classList.remove('hide');say('');load();cLoad();
   }).catch(function(e){say('Network error: '+e.message)});
 }
-function signOut(){S.token='';$('panel').classList.add('hide');$('login').classList.remove('hide');$('list').innerHTML='';say('')}
+function signOut(){S.token='';C={};VI=[];VE=[];$('cList').innerHTML='';$('vCode').value='';$('vName').value='';$('cq').value='';vRender();$('panel').classList.add('hide');$('login').classList.remove('hide');$('list').innerHTML='';say('')}
 
 function ensureToken(){
   if(Date.now()<S.exp)return Promise.resolve();
@@ -322,6 +333,50 @@ function saveUpdate(){
 // ---- private default playlist (stored under sha256("vault:"+code), which only the code can produce)
 // Saved as ONE text value: {"v":2,"items":[{t:"text"|"url",d:...}],"epg":[{t:"text"|"url",d:...}]}
 var VI=[],VE=[];
+
+// ---- saved codes: /codes/<key> = {code,name,updated}. Owner-only in the database rules.
+var C={};
+function cLoad(){
+  $('cInfo').textContent='Loading…';
+  api('GET','/codes').then(function(c){
+    C=c||{};cRender();
+    // How many saved playlists are not in the list yet (made before this page kept codes).
+    return api('GET','/vault',undefined,'shallow=true').then(function(v){
+      var n=Object.keys(v||{}).filter(function(k){return !C[k]}).length;
+      if(n)$('cInfo').textContent+=' '+n+' older playlist(s) are not listed yet: type each code below and press Load once.';
+    },function(){});
+  }).catch(function(e){$('cInfo').textContent='Could not read the saved codes ('+e.message+'). Add the "codes" rule in Firebase (see the guide).'});
+}
+function cRender(){
+  var box=$('cList');box.innerHTML='';
+  var q=$('cq').value.trim().toLowerCase(),n=0;
+  Object.keys(C).sort(function(a,b){return (C[b].updated||0)-(C[a].updated||0)}).forEach(function(k){
+    var it=C[k];
+    if(q&&((it.name||'')+' '+it.code).toLowerCase().indexOf(q)<0)return;
+    n++;
+    var c=document.createElement('div');c.className='card';c.style.border='1px solid #33406a';
+    var b=document.createElement('b');b.textContent=it.name||'(no name)';c.appendChild(b);
+    var m=document.createElement('div');m.className='mono';m.textContent=it.code;c.appendChild(m);
+    var d=document.createElement('div');d.className='meta';d.textContent='Last saved '+fmt(it.updated);c.appendChild(d);
+    var r=document.createElement('div');r.className='row';
+    var ed=document.createElement('button');ed.className='sm';ed.textContent='Edit';ed.onclick=function(){cEdit(k)};r.appendChild(ed);
+    var cp=document.createElement('button');cp.className='gray sm';cp.textContent='Copy code';cp.onclick=function(){copyText(it.code)};r.appendChild(cp);
+    c.appendChild(r);box.appendChild(c);
+  });
+  $('cInfo').textContent=n?(n+' code(s).'):(q?'No code matches your search.':'No codes saved yet.');
+}
+function cEdit(k){
+  VI=[];VE=[];vRender();
+  $('vCode').value=C[k].code;$('vName').value=C[k].name||'';
+  $('vBox').scrollIntoView({behavior:'smooth'});
+  vLoad();
+}
+// Records a code in the list. An empty name keeps the name already saved.
+function cSave(k,code,name){
+  var rec={code:code.trim(),name:name.trim()||(C[k]&&C[k].name)||'',updated:Date.now()};
+  return api('PUT','/codes/'+k,rec).then(function(){C[k]=rec;cRender()});
+}
+function cFail(e){say('The playlist is fine, but the code could not be added to Saved codes: '+e.message)}
 function vCount(t){return (String(t).match(/#EXTINF/gi)||[]).length}
 function vKey(code){
   if(!(window.crypto&&crypto.subtle))return Promise.reject(new Error('This browser cannot compute the key. Use Chrome or Edge.'));
@@ -385,13 +440,17 @@ function vAddLink(which){
 function vLoad(){
   var code=$('vCode').value;
   if(!code.trim()){say('Type the activation code first.');return}
-  vKey(code).then(function(k){return api('GET','/vault/'+k)}).then(function(v){
+  var key;
+  vKey(code).then(function(k){key=k;return api('GET','/vault/'+k)}).then(function(v){
+    if($('vCode').value!==code)return;
     if(v===null||v===undefined){VI=[];VE=[];vRender();say('Nothing is saved for this code yet.');return}
     var t=String(v).replace(/^\s+/,'');
     if(t.charAt(0)==='{'){
       var o=JSON.parse(t);VI=o.items||[];VE=o.epg||[];
     }else{VI=[{t:'text',n:'saved playlist',d:String(v)}];VE=[]}
     vRender();say('Loaded. Add or remove things, then press Publish.');
+    $('vName').value=(C[key]&&C[key].name)||'';
+    if(!C[key])cSave(key,code,'').catch(cFail);
   }).catch(function(e){say('Error: '+e.message)});
 }
 function vPublish(){
@@ -401,16 +460,19 @@ function vPublish(){
   var body=vPayload();
   if(body.length>4000000){say('Too much data (maximum about 4 MB). Put big files online and add them as links.');return}
   if(!confirm('Publish '+VI.length+' playlist(s) and '+VE.length+' EPG source(s) as the private default for this code?'))return;
-  vKey(code).then(function(k){return api('PUT','/vault/'+k,body)})
-    .then(function(){say('Private playlist published. Anyone who types the code in the app now gets all of it.')})
+  var name=$('vName').value,key;
+  vKey(code).then(function(k){key=k;return api('PUT','/vault/'+k,body)})
+    .then(function(){say('Private playlist published. Anyone who types the code in the app now gets all of it.');cSave(key,code,name).catch(cFail)})
     .catch(function(e){say('Error: '+e.message)});
 }
 function vDelete(){
   var code=$('vCode').value;
   if(!code.trim()){say('Type the activation code first.');return}
   if(!confirm('Delete the private playlist for this code? Users who type it will no longer get a playlist.'))return;
-  vKey(code).then(function(k){return api('DELETE','/vault/'+k)})
-    .then(function(){VI=[];VE=[];vRender();say('Private playlist deleted.')}).catch(function(e){say('Error: '+e.message)});
+  var key;
+  vKey(code).then(function(k){key=k;return api('DELETE','/vault/'+k)})
+    .then(function(){VI=[];VE=[];vRender();$('vName').value='';say('Private playlist deleted.');
+      return api('DELETE','/codes/'+key).then(function(){delete C[key];cRender()})}).catch(function(e){say('Error: '+e.message)});
 }
 setInterval(function(){if(S.token&&!$('panel').classList.contains('hide')&&S.tab==='o')load()},60000);
 </script>
