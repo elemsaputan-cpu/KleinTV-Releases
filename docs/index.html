@@ -49,7 +49,6 @@
   <div class="stats">
     <div class="stat"><b id="sOnline">-</b><span>Online now</span></div>
     <div class="stat"><b id="sKlein">-</b><span>KleinTV online</span></div>
-    <div class="stat"><b id="sInet">-</b><span>INET TV online</span></div>
     <div class="stat"><b id="sBlocked">-</b><span>Blocked devices</span></div>
   </div>
   <div class="row tabs">
@@ -63,12 +62,27 @@
   <div id="list"></div>
 
   <div class="box">
-    <b>App to manage</b>
-    <div class="meta">The ON/OFF switch and the Updates settings below belong to the app you choose here. The device list above shows both apps.</div>
-    <select id="appSel" onchange="appChanged()" style="width:100%;padding:12px;font-size:16px;border-radius:8px;border:1px solid #33406a;background:#141c36;color:#fff;margin-top:8px">
-      <option value="">KleinTV</option>
-      <option value="Inet">INET TV</option>
-    </select>
+    <b>Access codes</b>
+    <div class="meta">Codes to give to users. Each opens one of your saved playlists.</div>
+    <label>Playlist (from Saved codes)</label><select id="pList" style="width:100%;padding:10px"></select>
+    <label>Name or note</label><input id="pName" maxlength="60">
+    <label>Number of devices (1 = single-use, 0 = unlimited)</label><input id="pMax" type="number" min="0" max="500" value="1">
+    <label>Last valid day (empty = never expires)</label><input id="pExp" type="date">
+    <div class="row"><button onclick="pMake()">Create code</button></div>
+    <div id="pOut"></div>
+  </div>
+
+  <div class="box">
+    <b>Channel picker</b>
+    <div class="meta">Open a playlist, search, tick channels and add them to your own list.</div>
+    <label>Open M3U file(s)</label><input type="file" multiple onchange="kFile(this)">
+    <div class="row"><input id="kUrl" placeholder="or paste an M3U link" style="flex:1"><button onclick="kLink()">Open</button></div>
+    <input id="kQ" placeholder="Search channel or group" oninput="kRender()" style="margin-top:8px">
+    <div id="kRes" style="max-height:300px;overflow:auto"></div><div class="meta" id="kInfo"></div>
+    <label>Put ticked channels in group</label><input id="kGroup" placeholder="e.g. Sports (empty = keep original)">
+    <div class="row"><button class="gray" onclick="kAll()">Tick all shown</button><button onclick="kAdd()">Add to my list</button></div>
+    <div class="meta" id="kMine">My list: 0 channels</div>
+    <div class="row"><button onclick="kUse()">Add my list to the playlist editor</button><button class="gray" onclick="kSave()">Download .m3u</button><button class="no sm" onclick="kMine=[];kCount()">Clear my list</button></div>
   </div>
 
   <div class="box">
@@ -119,7 +133,7 @@
 
   <div class="box" id="vBox">
     <b>Private default playlist (typed code)</b>
-    <div class="meta">Use a DIFFERENT activation code for each app: a different code opens a different playlist. Everything below is stored privately in your database under a key that only the code can produce. Nothing about it is inside the app. One code can open MANY playlists at once (any mix of uploaded files and online links) plus one or more EPG (programme guide) sources. All of them are joined into one channel list in the app.</div>
+    <div class="meta">This code is your permanent master code: do not share it, create Access codes instead. Everything below is stored privately in your database under a key that only the code can produce. Nothing about it is inside the app. One code can open MANY playlists at once (any mix of uploaded files and online links) plus one or more EPG (programme guide) sources. All of them are joined into one channel list in the app.</div>
     <label>Activation code (saved to your private Saved codes list when you Load or Publish)</label>
     <input id="vCode" type="password" autocomplete="off" placeholder="the code users type in the Add M3U box">
     <label class="row" style="margin-top:6px"><input type="checkbox" style="width:auto" onchange="$('vCode').type=this.checked?'text':'password'"> Show code</label>
@@ -173,7 +187,7 @@ function signIn(){
     $('pw').value='';$('login').classList.add('hide');$('panel').classList.remove('hide');say('');load();cLoad();
   }).catch(function(e){say('Network error: '+e.message)});
 }
-function signOut(){S.token='';C={};VI=[];VE=[];$('cList').innerHTML='';$('vCode').value='';$('vName').value='';$('cq').value='';vRender();$('panel').classList.add('hide');$('login').classList.remove('hide');$('list').innerHTML='';say('')}
+function signOut(){$('pOut').innerHTML='';kAllCh=[];kMine=[];$('kRes').innerHTML='';S.token='';C={};VI=[];VE=[];$('cList').innerHTML='';$('vCode').value='';$('vName').value='';$('cq').value='';vRender();$('panel').classList.add('hide');$('login').classList.remove('hide');$('list').innerHTML='';say('')}
 
 function ensureToken(){
   if(Date.now()<S.exp)return Promise.resolve();
@@ -269,8 +283,7 @@ function render(){
   var ids=Object.keys(S.devices);
   var on=ids.filter(function(i){return isOn(S.devices[i])});
   var onKlein=on.filter(function(i){return S.devices[i].app==='KleinTV'}).length;
-  var onInet=on.filter(function(i){return S.devices[i].app==='INET TV'}).length;
-  $('sOnline').textContent=on.length;$('sKlein').textContent=onKlein;$('sInet').textContent=onInet;
+  $('sOnline').textContent=on.length;$('sKlein').textContent=onKlein;
   $('sBlocked').textContent=Object.keys(S.blocked).length;
   var n=0;
   var q=($('q').value||'').trim().toLowerCase();
@@ -339,7 +352,7 @@ var C={};
 function cLoad(){
   $('cInfo').textContent='Loading…';
   api('GET','/codes').then(function(c){
-    C=c||{};cRender();
+    C=c||{};cRender();pLoad();
     // How many saved playlists are not in the list yet (made before this page kept codes).
     return api('GET','/vault',undefined,'shallow=true').then(function(v){
       var n=Object.keys(v||{}).filter(function(k){return !C[k]}).length;
@@ -348,6 +361,7 @@ function cLoad(){
   }).catch(function(e){$('cInfo').textContent='Could not read the saved codes ('+e.message+'). Add the "codes" rule in Firebase (see the guide).'});
 }
 function cRender(){
+  pFill();
   var box=$('cList');box.innerHTML='';
   var q=$('cq').value.trim().toLowerCase(),n=0;
   Object.keys(C).sort(function(a,b){return (C[b].updated||0)-(C[a].updated||0)}).forEach(function(k){
@@ -468,12 +482,97 @@ function vPublish(){
 function vDelete(){
   var code=$('vCode').value;
   if(!code.trim()){say('Type the activation code first.');return}
-  if(!confirm('Delete the private playlist for this code? Users who type it will no longer get a playlist.'))return;
+  if(!confirm('Delete the private playlist for this code? Its access codes are revoked too.'))return;
   var key;
   vKey(code).then(function(k){key=k;return api('DELETE','/vault/'+k)})
-    .then(function(){VI=[];VE=[];vRender();$('vName').value='';say('Private playlist deleted.');
+    .then(function(){return api('GET','/issued')}).then(function(all){
+      return Promise.all(Object.keys(all||{}).filter(function(h){return all[h].list===key}).map(function(h){
+        return Promise.all(['/passes/','/slots/','/issued/'].map(function(p){return api('DELETE',p+h)}))}))})
+    .then(function(){VI=[];VE=[];vRender();$('vName').value='';say('Private playlist and its access codes deleted.');pLoad();
       return api('DELETE','/codes/'+key).then(function(){delete C[key];cRender()})}).catch(function(e){say('Error: '+e.message)});
 }
+// ---- access codes: /passes (read by the app), /slots (one per device), /issued (your private record)
+function hex(t){return crypto.subtle.digest('SHA-256',new TextEncoder().encode(t)).then(function(b){return Array.prototype.map.call(new Uint8Array(b),function(x){return ('0'+x.toString(16)).slice(-2)}).join('')})}
+function pFill(){var s=$('pList'),old=s.value;s.innerHTML='';Object.keys(C).forEach(function(k){var o=document.createElement('option');o.value=k;o.textContent=C[k].name||C[k].code;s.appendChild(o)});if(C[old])s.value=old}
+function pMake(){
+  var list=$('pList').value,max=Number($('pMax').value),d=$('pExp').value;
+  if($('pMax').value.trim()===''){say('Type the number of devices.');return}
+  if(!list){say('Save a playlist first (below), so it appears under Saved codes.');return}
+  if(!(max>=0&&max<=500&&Math.floor(max)===max)){say('Devices must be 0 to 500.');return}
+  var exp=d?new Date(d+'T23:59:59').getTime():0;
+  if(exp&&exp<Date.now()){say('That date is already past.');return}
+  var A='ABCDEFGHJKMNPQRSTUVWXYZ23456789',code=Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(10)),function(x){return A[x%A.length]}).join('');
+  var rec={code:code,name:$('pName').value.trim(),list:list,max:max,exp:exp,created:Date.now()},h,slots={};
+  for(var i=1;i<=max;i++)slots['s'+i]='';
+  hex('pass:'+code).then(function(x){h=x;return max?api('PUT','/slots/'+h,slots):null})
+    .then(function(){return api('PUT','/passes/'+h,{list:list,max:max,exp:exp})})
+    .then(function(){return api('PUT','/issued/'+h,rec)})
+    .then(function(){say('New code: '+code);copyText(code);$('pName').value='';pLoad()})
+    .catch(function(e){say('Error: '+e.message)});
+}
+function pLoad(){
+  Promise.all([api('GET','/issued'),api('GET','/slots')]).then(function(r){
+    var all=r[0]||{},sl=r[1]||{},box=$('pOut');box.innerHTML='';
+    Object.keys(all).sort(function(a,b){return all[b].created-all[a].created}).forEach(function(h){
+      var p=all[h],used=Object.keys(sl[h]||{}).filter(function(k){return sl[h][k]}).length;
+      var c=document.createElement('div');c.className='card';
+      var b=document.createElement('b');b.textContent=p.code+(p.name?' - '+p.name:'');c.appendChild(b);
+      var m=document.createElement('div');m.className='meta';
+      m.textContent=(p.max?used+' of '+p.max+' device(s) used':'Unlimited devices')+' | '+(p.exp?(p.exp<Date.now()?'EXPIRED ':'Valid until ')+new Date(p.exp).toLocaleDateString():'Never expires')+' | '+((C[p.list]&&C[p.list].name)||'playlist');
+      c.appendChild(m);
+      var w=document.createElement('div');w.className='row';
+      var cp=document.createElement('button');cp.className='gray sm';cp.textContent='Copy';cp.onclick=function(){copyText(p.code)};w.appendChild(cp);
+      var rm=document.createElement('button');rm.className='no sm';rm.textContent='Revoke';
+      rm.onclick=function(){if(!confirm('Revoke '+p.code+'?'))return;api('DELETE','/passes/'+h).then(function(){return api('DELETE','/slots/'+h)}).then(function(){return api('DELETE','/issued/'+h)}).then(pLoad).catch(function(e){say('Error: '+e.message)})};
+      w.appendChild(rm);c.appendChild(w);box.appendChild(c);
+    });
+  }).catch(function(e){say('Could not read access codes: '+e.message)});
+}
+// ---- channel picker
+var kAllCh=[],kMine=[],kShown=[];
+function kParse(t){
+  var buf=[],n=0;
+  t.split(/\r?\n/).forEach(function(l){
+    l=l.trim();if(!l||/^#EXTM3U/i.test(l))return;
+    if(l.charAt(0)==='#'){buf.push(l);return}
+    var i=buf.filter(function(x){return /^#EXTINF/i.test(x)})[0];
+    if(i){var g=(i.match(/group-title="([^"]*)"/i)||[])[1]||'';kAllCh.push({name:i.slice(i.indexOf(',',i.lastIndexOf('"')+1)+1).trim(),group:g,lines:buf.concat(l),on:false});n++}
+    buf=[];
+  });
+  kRender();say(n+' channels opened.');
+}
+function kFile(inp){Array.prototype.forEach.call(inp.files,function(f){var r=new FileReader();r.onload=function(){kParse(String(r.result))};r.readAsText(f)});inp.value=''}
+function kLink(){fetch($('kUrl').value.trim()).then(function(r){if(!r.ok)throw 0;return r.text()}).then(kParse).catch(function(){say('This site does not allow opening the link here. Download the file, then use Open M3U file.')})}
+function kRender(){
+  var q=$('kQ').value.trim().toLowerCase(),box=$('kRes');box.innerHTML='';
+  var hit=kAllCh.filter(function(c){return (c.name+' '+c.group).toLowerCase().indexOf(q)>=0});
+  kShown=hit.slice(0,300);
+  kShown.forEach(function(c){
+    var l=document.createElement('label');l.style.display='block';
+    var x=document.createElement('input');x.type='checkbox';x.style.width='auto';x.checked=c.on;x.onchange=function(){c.on=x.checked};
+    var s=document.createElement('span');s.textContent=' '+c.name+(c.group?' ['+c.group+']':'');
+    l.appendChild(x);l.appendChild(s);box.appendChild(l);
+  });
+  $('kInfo').textContent=hit.length+' match(es)'+(hit.length>300?', first 300 shown':'');
+}
+function kAll(){kShown.forEach(function(c){c.on=true});kRender()}
+function kCount(){$('kMine').textContent='My list: '+kMine.length+' channels'}
+function kAdd(){
+  var g=$('kGroup').value.trim().replace(/"/g,"'");
+  kAllCh.forEach(function(c){
+    if(!c.on)return;c.on=false;
+    var lines=c.lines.map(function(x){
+      if(!g||!/^#EXTINF/i.test(x))return x;
+      x=x.replace(/\s*group-title="[^"]*"/i,'');
+      return x.replace(/^(#EXTINF:\s*-?[\d.]+)/i,function(m){return m+' group-title="'+g+'"'});
+    }).filter(function(x){return !g||!/^#EXTGRP/i.test(x)});
+    kMine.push(lines.join('\n'));
+  });
+  kCount();kRender();
+}
+function kText(){return '#EXTM3U\n'+kMine.join('\n')+'\n'}
+function kUse(){if(!kMine.length){say('Your list is empty.');return}VI.push({t:'text',n:'My list',d:kText()});vRender();say('Added to the editor. Type the master code and press Publish.')}
+function kSave(){var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([kText()]));a.download='my-list.m3u';a.click()}
 setInterval(function(){if(S.token&&!$('panel').classList.contains('hide')&&S.tab==='o')load()},60000);
 </script>
 </body>
