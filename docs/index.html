@@ -72,9 +72,10 @@
     <div id="kRes" style="max-height:300px;overflow:auto"></div><div class="meta" id="kInfo"></div>
     <div class="row"><button class="gray" onclick="kAll(true)">Tick all shown</button><button class="gray" onclick="kAll(false)">Untick all shown</button><button class="no sm" onclick="kReset()">Clear</button></div>
     <div class="row"><input id="kGroup" placeholder="Group name (optional)" style="flex:1"><button class="gray" onclick="kSetGroup()">Set group for ticked</button></div>
+    <label>Your own code (optional, empty = generated for you)</label><input id="pCode" maxlength="64" autocomplete="off" placeholder="e.g. JUAN-2027X">
     <label>Name or note</label><input id="pName" maxlength="60">
     <label>Number of devices (0 = unlimited)</label><input id="pMax" type="number" min="0" max="500" value="1">
-    <label>Valid for how many days, starting now (0 = never expires)</label><input id="pDays" type="number" min="0" max="3650" value="30">
+    <label>Valid for how many days, counted from each user's activation (0 = never expires)</label><input id="pDays" type="number" min="0" max="3650" value="30">
     <div class="row"><button onclick="pMake()">Create code</button></div>
     <div id="pOut"></div>
   </div>
@@ -487,10 +488,21 @@ function vDelete(){
 }
 // ---- access codes: /passes (read by the app), /slots (one per device), /issued (your private record)
 function hex(t){return crypto.subtle.digest('SHA-256',new TextEncoder().encode(t)).then(function(b){return Array.prototype.map.call(new Uint8Array(b),function(x){return ('0'+x.toString(16)).slice(-2)}).join('')})}
+// A chosen code must not match another access code or one of the original codes.
+function codeFree(own){
+  if(!own)return Promise.resolve();
+  var up=own.toUpperCase(),used=new Error('that code is already in use. Choose another (or Revoke the old one first).');
+  if(Object.keys(C).some(function(k){return C[k].code.toUpperCase()===up}))return Promise.reject(used);
+  return Promise.all([hex('pass:'+up),hex('vault:'+own),hex('vault:'+up),hex('vault:'+own.toLowerCase())]).then(function(h){
+    return Promise.all([api('GET','/issued/'+h[0])].concat(h.slice(1).map(function(x){return api('GET','/vault/'+x)})));
+  }).then(function(r){if(r.some(function(v){return v!==null}))throw used});
+}
 function pMake(){
   var every=$('kEvery').checked,mv=$('pMax').value.trim(),dv=$('pDays').value.trim(),max=Number(mv),days=Number(dv);
   if(!mv||!(max>=0&&max<=500&&Math.floor(max)===max)){say('Devices must be a whole number, 0 to 500.');return}
   if(!dv||!(days>=0&&days<=3650&&Math.floor(days)===days)){say('Days must be a whole number, 0 to 3650.');return}
+  var own=$('pCode').value.trim();
+  if(own&&(!/^[A-Za-z0-9_-]{6,64}$/.test(own)||/^http/i.test(own))){say('Your code needs 6 to 64 letters, numbers, - or _ (no spaces, not starting with http).');return}
   var items=[],bySrc={},count=0;
   kAllCh.forEach(function(c){
     if(!every&&!c.on)return;
@@ -502,32 +514,37 @@ function pMake(){
   if(body.length>4000000){say('Too many channels ticked.');return}
   var A='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   function rnd(n){return Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(n)),function(x){return A[x%A.length]}).join('')}
-  var code=rnd(10),exp=days?Date.now()+days*86400000:0,h,list,slots={};
+  var code=own?own.toUpperCase():rnd(10),h,list,slots={};
   for(var i=1;i<=max;i++)slots['s'+i]='';
-  var rec={code:code,name:$('pName').value.trim(),max:max,exp:exp,created:Date.now(),own:true,info:(every?'All channels':count+' picked channel(s)')+' from '+items.map(function(x){return x.d}).join(', ')};
+  var rec={code:code,name:$('pName').value.trim(),max:max,days:days,exp:0,created:Date.now(),own:true,info:(every?'All channels':count+' picked channel(s)')+' from '+items.map(function(x){return x.d}).join(', ')};
   // The code's private list has its own random key, so no two codes share anything.
-  Promise.all([hex('pass:'+code),hex('vault:'+rnd(32))]).then(function(r){h=r[0];list=rec.list=r[1];return api('PUT','/issued/'+h,rec)})
+  codeFree(own).then(function(){return Promise.all([hex('pass:'+code),hex('vault:'+rnd(32))])}).then(function(r){h=r[0];list=rec.list=r[1];return api('PUT','/issued/'+h,rec)})
     .then(function(){return api('PUT','/vault/'+list,body)})
     .then(function(){return max?api('PUT','/slots/'+h,slots):null})
-    .then(function(){return api('PUT','/passes/'+h,{list:list,max:max,exp:exp})})
-    .then(function(){say('New code: '+code);copyText(code);$('pName').value='';kReset();pLoad()})
+    .then(function(){return api('PUT','/passes/'+h,{list:list,max:max,days:days,exp:0})})
+    .then(function(){say('New code: '+code);copyText(code);$('pName').value='';$('pCode').value='';pLoad()})
     .catch(function(e){say('Error: '+e.message);pLoad()});
 }
 function pLoad(){
-  Promise.all([api('GET','/issued'),api('GET','/slots')]).then(function(r){
+  Promise.all([api('GET','/issued'),api('GET','/slots'),api('GET','/starts')]).then(function(r){
+    var st=r[2]||{};
     var all=r[0]||{},sl=r[1]||{},box=$('pOut');box.innerHTML='';
     Object.keys(all).sort(function(a,b){return all[b].created-all[a].created}).forEach(function(h){
       var p=all[h],used=Object.keys(sl[h]||{}).filter(function(k){return sl[h][k]}).length;
       var c=document.createElement('div');c.className='card';
       var b=document.createElement('b');b.textContent=p.code+(p.name?' - '+p.name:'');c.appendChild(b);
       var m=document.createElement('div');m.className='meta';
-      m.textContent=(p.max?used+' of '+p.max+' device(s) used':'Unlimited devices')+' | '+(!p.exp?'Never expires':p.exp<Date.now()?'EXPIRED':Math.ceil((p.exp-Date.now())/86400000)+' day(s) left')+(p.info?' | '+p.info:'');
+      m.textContent=(p.max?used+' of '+p.max+' device(s) used':'Unlimited devices')+' | '+(p.days?p.days+' day(s) from activation':!p.exp?'Never expires':p.exp<Date.now()?'EXPIRED':Math.ceil((p.exp-Date.now())/86400000)+' day(s) left')+(p.info?' | '+p.info:'');
       c.appendChild(m);
+      if(p.days)Object.keys(st[h]||{}).forEach(function(d){
+        var left=st[h][d]+p.days*86400000-Date.now(),x=document.createElement('div');x.className='meta';
+        x.textContent=d+': activated '+new Date(st[h][d]).toLocaleDateString()+', '+(left>0?Math.ceil(left/86400000)+' day(s) left':'EXPIRED');c.appendChild(x);
+      });
       var w=document.createElement('div');w.className='row';
       var cp=document.createElement('button');cp.className='gray sm';cp.textContent='Copy';cp.onclick=function(){copyText(p.code)};w.appendChild(cp);
       var rm=document.createElement('button');rm.className='no sm';rm.textContent='Revoke';
       rm.onclick=function(){if(!confirm('Revoke '+p.code+'?'))return;
-        var paths=['/passes/'+h,'/slots/'+h];if(p.own)paths.push('/vault/'+p.list);
+        var paths=['/passes/'+h,'/slots/'+h,'/starts/'+h];if(p.own)paths.push('/vault/'+p.list);
         Promise.all(paths.map(function(x){return api('DELETE',x)})).then(function(){return api('DELETE','/issued/'+h)}).then(pLoad).catch(function(e){say('Error: '+e.message)})};
       w.appendChild(rm);c.appendChild(w);box.appendChild(c);
     });
