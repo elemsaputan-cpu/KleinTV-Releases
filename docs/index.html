@@ -62,21 +62,21 @@
   <div id="list"></div>
 
   <div class="box">
-    <b>New access code</b>
-    <div class="meta">Each code gets its own link, channels, device limit and validity. Your original codes are not touched.</div>
-    <label>M3U link</label>
-    <div class="row"><input id="kUrl" placeholder="https://example.com/list.m3u" style="flex:1"><button onclick="kLink()">Load channels</button></div>
-    <label>Only if the link is refused: keep it in the box above and open its downloaded file</label><input type="file" onchange="kFile(this)">
-    <label class="row"><input type="checkbox" id="kEvery" style="width:auto"> Include ALL channels (new ones added to the link appear too)</label>
+    <b id="pTitle">New access code</b>
+    <div class="meta">Each code has its own links, channels, device limit and validity. Your original codes are not touched.</div>
+    <label>M3U link (add one, then the next)</label>
+    <div class="row"><input id="kUrl" placeholder="https://example.com/list.m3u" style="flex:1"><button onclick="kLink()">Add link</button></div>
+    <label>Only if a link is refused: keep it in the box above and choose its downloaded file</label><input type="file" onchange="kFile(this)">
+    <div id="kList"></div>
     <input id="kQ" placeholder="Search channel or group" oninput="kRender()">
     <div id="kRes" style="max-height:300px;overflow:auto"></div><div class="meta" id="kInfo"></div>
-    <div class="row"><button class="gray" onclick="kAll(true)">Tick all shown</button><button class="gray" onclick="kAll(false)">Untick all shown</button><button class="no sm" onclick="kReset()">Clear</button></div>
+    <div class="row"><button class="gray" onclick="kAll(true)">Tick all shown</button><button class="gray" onclick="kAll(false)">Untick all shown</button></div>
     <div class="row"><input id="kGroup" placeholder="Group name (optional)" style="flex:1"><button class="gray" onclick="kSetGroup()">Set group for ticked</button></div>
-    <label>Your own code (optional, empty = generated for you)</label><input id="pCode" maxlength="64" autocomplete="off" placeholder="e.g. JUAN-2027X">
+    <label>Code (optional for a new code, empty = generated)</label><input id="pCode" maxlength="64" autocomplete="off">
     <label>Name or note</label><input id="pName" maxlength="60">
     <label>Number of devices (0 = unlimited)</label><input id="pMax" type="number" min="0" max="500" value="1">
     <label>Valid for how many days, counted from each user's activation (0 = never expires)</label><input id="pDays" type="number" min="0" max="3650" value="30">
-    <div class="row"><button onclick="pMake()">Create code</button></div>
+    <div class="row"><button id="pSave" onclick="pMake()">Create code</button><button class="gray" onclick="kReset()">Clear / cancel edit</button></div>
     <div id="pOut"></div>
   </div>
 
@@ -486,101 +486,137 @@ function vDelete(){
     .then(function(){VI=[];VE=[];vRender();$('vName').value='';say('Private playlist and its access codes deleted.');pLoad();
       return api('DELETE','/codes/'+key).then(function(){delete C[key];cRender()})}).catch(function(e){say('Error: '+e.message)});
 }
-// ---- access codes: /passes (read by the app), /slots (one per device), /issued (your private record)
+// ---- access codes: /passes (read by the app), /slots (one per device), /starts (activation), /issued (your record)
 function hex(t){return crypto.subtle.digest('SHA-256',new TextEncoder().encode(t)).then(function(b){return Array.prototype.map.call(new Uint8Array(b),function(x){return ('0'+x.toString(16)).slice(-2)}).join('')})}
+var kAllCh=[],kShown=[],kLinks=[],kEdit=null,ISSUED={};
+function el(tag,text,cls){var e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e}
+function btn(text,cls,fn){var b=el('button',text,cls);b.onclick=fn;return b}
+function kAddLink(u){var l=kLinks.filter(function(x){return x.url===u})[0];if(!l){l={url:u,all:false};kLinks.push(l)}return l}
+// The same channel of the same link is listed once, so re-loading a link keeps your ticks.
+function kPut(c){var o=kAllCh.filter(function(x){return x.src===c.src&&x.name.toLowerCase()===c.name.toLowerCase()})[0];if(!o){kAllCh.push(c);return}o.group=c.group;o.id=c.id||o.id}
+function kParse(t,src){
+  var buf=[],n=0;kAddLink(src);
+  t.split(/\r?\n/).forEach(function(l){
+    l=l.trim();if(!l||/^#EXTM3U/i.test(l))return;
+    if(l.charAt(0)==='#'){buf.push(l);return}
+    var i=buf.filter(function(x){return /^#EXTINF/i.test(x)})[0];
+    if(i){kPut({name:i.slice(i.indexOf(',',i.lastIndexOf('"')+1)+1).trim(),group:(i.match(/group-title="([^"]*)"/i)||[])[1]||'',id:(i.match(/tvg-id="([^"]*)"/i)||[])[1]||'',src:src,on:false});n++}
+    buf=[];
+  });
+  kRender();say(n+' channels loaded.');
+}
+function kUrlNow(){var u=$('kUrl').value.trim();if(!/^https?:\/\//i.test(u)){say('Put the M3U link in the box first.');return ''}return u}
+function kFetch(u){return fetch(u).then(function(r){if(!r.ok)throw 0;return r.text()}).then(function(t){kParse(t,u)})}
+function kLink(){var u=kUrlNow();if(!u)return;kFetch(u).then(function(){$('kUrl').value=''}).catch(function(){say('The link could not be opened here. Keep it in the box and choose its downloaded file.')})}
+function kFile(inp){var u=kUrlNow(),f=inp.files[0];inp.value='';if(!u||!f)return;var r=new FileReader();r.onload=function(){kParse(String(r.result),u);$('kUrl').value=''};r.readAsText(f)}
+function kRender(){
+  var links=$('kList');links.innerHTML='';
+  kLinks.forEach(function(l){
+    var d=el('div','','card'),m=el('div',l.url,'mono'),lab=el('label'),x=el('input'),w=el('div','','row');d.appendChild(m);
+    x.type='checkbox';x.style.width='auto';x.checked=l.all;x.onchange=function(){l.all=x.checked};
+    lab.appendChild(x);lab.appendChild(el('span',' ALL channels of this link'));d.appendChild(lab);
+    w.appendChild(btn('Reload channels','gray sm',function(){kFetch(l.url).catch(function(){$('kUrl').value=l.url;say('Could not open it here. Choose its downloaded file.')})}));
+    w.appendChild(btn('Remove link','no sm',function(){kLinks=kLinks.filter(function(y){return y!==l});kAllCh=kAllCh.filter(function(c){return c.src!==l.url});kRender()}));
+    d.appendChild(w);links.appendChild(d);
+  });
+  var q=$('kQ').value.trim().toLowerCase(),box=$('kRes');box.innerHTML='';
+  kShown=kAllCh.filter(function(c){return (c.name+' '+(c.g||c.group)).toLowerCase().indexOf(q)>=0}).slice(0,300);
+  kShown.forEach(function(c){
+    var l=el('label'),x=el('input'),g=c.g||c.group;l.style.display='block';x.type='checkbox';x.style.width='auto';x.checked=c.on;
+    x.onchange=function(){c.on=x.checked;kCount()};l.appendChild(x);
+    l.appendChild(el('span',' '+c.name+(g?' ['+g+']':'')+(kLinks.length>1?' (link '+(kLinks.map(function(y){return y.url}).indexOf(c.src)+1)+')':'')));box.appendChild(l);
+  });
+  kCount();
+}
+function kCount(){$('kInfo').textContent=kAllCh.filter(function(c){return c.on}).length+' ticked of '+kAllCh.length+' listed'+(kShown.length===300?' (first 300 matches shown)':'')}
+function kAll(v){kShown.forEach(function(c){c.on=v});kRender()}
+function kSetGroup(){var g=$('kGroup').value.trim().replace(/"/g,"'");kAllCh.forEach(function(c){if(c.on)c.g=g});kRender()}
+function kReset(){kAllCh=[];kShown=[];kLinks=[];kEdit=null;['kQ','kUrl','pCode','pName','kGroup'].forEach(function(i){$(i).value=''});$('pMax').value='1';$('pDays').value='30';$('pSave').textContent='Create code';$('pTitle').textContent='New access code';kRender()}
+function pEdit(h){
+  var p=ISSUED[h];
+  api('GET','/vault/'+p.list).then(function(v){
+    var items=JSON.parse(v).items;kReset();kEdit=h;
+    items.forEach(function(it){
+      var l=kAddLink(it.d);l.all=!it.keep;
+      (it.keep||[]).forEach(function(k){kPut({name:k.n,id:k.i,g:k.g,group:'',src:it.d,on:true})});
+    });
+    $('pCode').value=p.code;$('pName').value=p.name||'';$('pMax').value=p.max;$('pDays').value=p.days||0;
+    $('pSave').textContent='Save changes';$('pTitle').textContent='Editing code '+p.code;kRender();
+    $('pTitle').scrollIntoView();
+    kLinks.forEach(function(l){kFetch(l.url).catch(function(){say('A link could not be opened here; its saved picks are still listed.')})});
+  }).catch(function(e){say('Could not open the code: '+e.message)});
+}
 // A chosen code must not match another access code or one of the original codes.
-function codeFree(own){
-  if(!own)return Promise.resolve();
-  var up=own.toUpperCase(),used=new Error('that code is already in use. Choose another (or Revoke the old one first).');
+function codeFree(up,own){
+  var used=new Error('that code is already in use. Choose another.');
   if(Object.keys(C).some(function(k){return C[k].code.toUpperCase()===up}))return Promise.reject(used);
   return Promise.all([hex('pass:'+up),hex('vault:'+own),hex('vault:'+up),hex('vault:'+own.toLowerCase())]).then(function(h){
     return Promise.all([api('GET','/issued/'+h[0])].concat(h.slice(1).map(function(x){return api('GET','/vault/'+x)})));
   }).then(function(r){if(r.some(function(v){return v!==null}))throw used});
 }
 function pMake(){
-  var every=$('kEvery').checked,mv=$('pMax').value.trim(),dv=$('pDays').value.trim(),max=Number(mv),days=Number(dv);
+  var mv=$('pMax').value.trim(),dv=$('pDays').value.trim(),max=Number(mv),days=Number(dv),own=$('pCode').value.trim();
   if(!mv||!(max>=0&&max<=500&&Math.floor(max)===max)){say('Devices must be a whole number, 0 to 500.');return}
   if(!dv||!(days>=0&&days<=3650&&Math.floor(days)===days)){say('Days must be a whole number, 0 to 3650.');return}
-  var own=$('pCode').value.trim();
-  if(own&&(!/^[A-Za-z0-9_-]{6,64}$/.test(own)||/^http/i.test(own))){say('Your code needs 6 to 64 letters, numbers, - or _ (no spaces, not starting with http).');return}
-  var items=[],bySrc={},count=0;
-  kAllCh.forEach(function(c){
-    if(!every&&!c.on)return;
-    var it=bySrc[c.src];if(!it){it=bySrc[c.src]={t:'url',d:c.src};if(!every)it.keep=[];items.push(it)}
-    if(!every){it.keep.push({n:c.name,i:c.id,g:c.g||''});count++}
+  if(own&&(!/^[A-Za-z0-9_-]{6,64}$/.test(own)||/^http/i.test(own))){say('Your code needs 6 to 64 letters, numbers, - or _ (not starting with http).');return}
+  var items=[],bad=!kLinks.length;
+  kLinks.forEach(function(l){
+    var it={t:'url',d:l.url};
+    if(!l.all){it.keep=kAllCh.filter(function(c){return c.src===l.url&&c.on}).map(function(c){return {n:c.name,i:c.id,g:c.g||''}});if(!it.keep.length)bad=true}
+    items.push(it);
   });
-  if(!items.length){say(every?'Load the M3U link first.':'Tick at least one channel.');return}
+  if(bad){say('Add a link, and for each link tick channels or choose ALL (or remove the link).');return}
   var body=JSON.stringify({v:2,items:items,epg:[]});
   if(body.length>4000000){say('Too many channels ticked.');return}
   var A='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   function rnd(n){return Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(n)),function(x){return A[x%A.length]}).join('')}
-  var code=own?own.toUpperCase():rnd(10),h,list,slots={};
-  for(var i=1;i<=max;i++)slots['s'+i]='';
-  var rec={code:code,name:$('pName').value.trim(),max:max,days:days,exp:0,created:Date.now(),own:true,info:(every?'All channels':count+' picked channel(s)')+' from '+items.map(function(x){return x.d}).join(', ')};
-  // The code's private list has its own random key, so no two codes share anything.
-  codeFree(own).then(function(){return Promise.all([hex('pass:'+code),hex('vault:'+rnd(32))])}).then(function(r){h=r[0];list=rec.list=r[1];return api('PUT','/issued/'+h,rec)})
-    .then(function(){return api('PUT','/vault/'+list,body)})
-    .then(function(){return max?api('PUT','/slots/'+h,slots):null})
-    .then(function(){return api('PUT','/passes/'+h,{list:list,max:max,days:days,exp:0})})
-    .then(function(){say('New code: '+code);copyText(code);$('pName').value='';$('pCode').value='';pLoad()})
-    .catch(function(e){say('Error: '+e.message);pLoad()});
+  var old=kEdit,was=old&&ISSUED[old],code=own?own.toUpperCase():was?was.code:rnd(10),changed=!was||code!==was.code;
+  var h,list,slots=null,starts={};
+  var rec={code:code,name:$('pName').value.trim(),max:max,days:days,exp:0,own:true,created:was?was.created:Date.now(),
+    info:items.map(function(x){return (x.keep?x.keep.length+' picked':'All channels')+' from '+x.d}).join('; ')};
+  (changed&&own?codeFree(code,own):Promise.resolve())
+  .then(function(){return Promise.all([hex('pass:'+code),was?was.list:hex('vault:'+rnd(32)),old?api('GET','/slots/'+old):null,old?api('GET','/starts/'+old):null])})
+  .then(function(r){
+    h=r[0];list=rec.list=r[1];starts=r[3]||{};
+    // Devices already on this code, earliest activation first.
+    var devs=Object.keys(r[2]||{}).map(function(k){return r[2][k]}).filter(Boolean);
+    Object.keys(starts).forEach(function(d){if(devs.indexOf(d)<0)devs.push(d)});
+    devs.sort(function(a,b){return (starts[a]||0)-(starts[b]||0)});
+    if(max){
+      if(devs.length>max&&!confirm(devs.length+' devices use this code. The '+(devs.length-max)+' newest will lose access. Continue?'))throw new Error('nothing was changed.');
+      slots={};for(var i=1;i<=max;i++)slots['s'+i]=devs[i-1]||'';
+    }
+    if(was&&changed&&!confirm('Change the code to '+code+'? '+was.code+' stops working, and users must type the new one.'))throw new Error('nothing was changed.');
+    return api('PUT','/issued/'+h,rec);
+  })
+  .then(function(){return api('PUT','/vault/'+list,body)})
+  .then(function(){return max?api('PUT','/slots/'+h,slots):api('DELETE','/slots/'+h)})
+  .then(function(){if(was&&changed)return Promise.all(Object.keys(starts).map(function(d){return api('PUT','/starts/'+h+'/'+d,starts[d])}))})
+  .then(function(){return api('PUT','/passes/'+h,{list:list,max:max,days:days,exp:0})})
+  .then(function(){if(was&&changed)return Promise.all(['/passes/','/slots/','/starts/','/issued/'].map(function(p){return api('DELETE',p+old)}))})
+  .then(function(){
+    say((was?'Saved: ':'New code: ')+code);
+    if(was)kReset();else{copyText(code);$('pCode').value='';$('pName').value=''}
+    pLoad();
+  }).catch(function(e){say('Error: '+e.message);pLoad()});
 }
 function pLoad(){
   Promise.all([api('GET','/issued'),api('GET','/slots'),api('GET','/starts')]).then(function(r){
-    var st=r[2]||{};
-    var all=r[0]||{},sl=r[1]||{},box=$('pOut');box.innerHTML='';
-    Object.keys(all).sort(function(a,b){return all[b].created-all[a].created}).forEach(function(h){
-      var p=all[h],used=Object.keys(sl[h]||{}).filter(function(k){return sl[h][k]}).length;
-      var c=document.createElement('div');c.className='card';
-      var b=document.createElement('b');b.textContent=p.code+(p.name?' - '+p.name:'');c.appendChild(b);
-      var m=document.createElement('div');m.className='meta';
-      m.textContent=(p.max?used+' of '+p.max+' device(s) used':'Unlimited devices')+' | '+(p.days?p.days+' day(s) from activation':!p.exp?'Never expires':p.exp<Date.now()?'EXPIRED':Math.ceil((p.exp-Date.now())/86400000)+' day(s) left')+(p.info?' | '+p.info:'');
-      c.appendChild(m);
-      if(p.days)Object.keys(st[h]||{}).forEach(function(d){
-        var left=st[h][d]+p.days*86400000-Date.now(),x=document.createElement('div');x.className='meta';
-        x.textContent=d+': activated '+new Date(st[h][d]).toLocaleDateString()+', '+(left>0?Math.ceil(left/86400000)+' day(s) left':'EXPIRED');c.appendChild(x);
-      });
-      var w=document.createElement('div');w.className='row';
-      var cp=document.createElement('button');cp.className='gray sm';cp.textContent='Copy';cp.onclick=function(){copyText(p.code)};w.appendChild(cp);
-      var rm=document.createElement('button');rm.className='no sm';rm.textContent='Revoke';
-      rm.onclick=function(){if(!confirm('Revoke '+p.code+'?'))return;
+    ISSUED=r[0]||{};var sl=r[1]||{},st=r[2]||{},box=$('pOut');box.innerHTML='';
+    Object.keys(ISSUED).sort(function(a,b){return ISSUED[b].created-ISSUED[a].created}).forEach(function(h){
+      var p=ISSUED[h],used=Object.keys(sl[h]||{}).filter(function(k){return sl[h][k]}).length,c=el('div','','card'),w=el('div','','row');
+      c.appendChild(el('b',p.code+(p.name?' - '+p.name:'')));
+      c.appendChild(el('div',(p.max?used+' of '+p.max+' device(s) used':'Unlimited devices')+' | '+(p.days?p.days+' day(s) from activation':!p.exp?'Never expires':p.exp<Date.now()?'EXPIRED':'Fixed end date')+(p.info?' | '+p.info:''),'meta'));
+      if(p.days)Object.keys(st[h]||{}).forEach(function(d){var left=st[h][d]+p.days*86400000-Date.now();c.appendChild(el('div',d+': activated '+new Date(st[h][d]).toLocaleDateString()+', '+(left>0?Math.ceil(left/86400000)+' day(s) left':'EXPIRED'),'meta'))});
+      if(p.own)w.appendChild(btn('Edit','sm',function(){pEdit(h)}));
+      w.appendChild(btn('Copy','gray sm',function(){copyText(p.code)}));
+      w.appendChild(btn('Revoke','no sm',function(){if(!confirm('Revoke '+p.code+'?'))return;
         var paths=['/passes/'+h,'/slots/'+h,'/starts/'+h];if(p.own)paths.push('/vault/'+p.list);
-        Promise.all(paths.map(function(x){return api('DELETE',x)})).then(function(){return api('DELETE','/issued/'+h)}).then(pLoad).catch(function(e){say('Error: '+e.message)})};
-      w.appendChild(rm);c.appendChild(w);box.appendChild(c);
+        Promise.all(paths.map(function(x){return api('DELETE',x)})).then(function(){return api('DELETE','/issued/'+h)}).then(function(){if(kEdit===h)kReset();pLoad()}).catch(function(e){say('Error: '+e.message)})}));
+      c.appendChild(w);box.appendChild(c);
     });
   }).catch(function(e){say('Could not read access codes: '+e.message)});
 }
-// ---- channel picker
-var kAllCh=[],kShown=[];
-function kParse(t,src){
-  var buf=[],n=0;
-  t.split(/\r?\n/).forEach(function(l){
-    l=l.trim();if(!l||/^#EXTM3U/i.test(l))return;
-    if(l.charAt(0)==='#'){buf.push(l);return}
-    var i=buf.filter(function(x){return /^#EXTINF/i.test(x)})[0];
-    if(i){var g=(i.match(/group-title="([^"]*)"/i)||[])[1]||'';kAllCh.push({name:i.slice(i.indexOf(',',i.lastIndexOf('"')+1)+1).trim(),group:g,lines:buf.concat(l),src:src,id:(i.match(/tvg-id="([^"]*)"/i)||[])[1]||'',on:false});n++}
-    buf=[];
-  });
-  kRender();say(n+' channels opened.');
-}
-function kFile(inp){Array.prototype.forEach.call(inp.files,function(f){var r=new FileReader();var u=$('kUrl').value.trim();if(!/^https?:/i.test(u)){say('Put the M3U link in the box first, so the streams can refresh.');return}r.onload=function(){kParse(String(r.result),u)};r.readAsText(f)});inp.value=''}
-function kLink(){var u=$('kUrl').value.trim();fetch(u).then(function(r){if(!r.ok)throw 0;return r.text()}).then(function(t){kParse(t,u)}).catch(function(){say('This site does not allow opening the link here. Download the file, then use Open M3U file.')})}
-function kRender(){
-  var q=$('kQ').value.trim().toLowerCase(),box=$('kRes');box.innerHTML='';
-  var hit=kAllCh.filter(function(c){return (c.name+' '+c.group).toLowerCase().indexOf(q)>=0});
-  kShown=hit.slice(0,300);
-  kShown.forEach(function(c){
-    var l=document.createElement('label');l.style.display='block';
-    var x=document.createElement('input');x.type='checkbox';x.style.width='auto';x.checked=c.on;x.onchange=function(){c.on=x.checked;kCount()};
-    var t=document.createElement('span'),g=c.g||c.group;t.textContent=' '+c.name+(g?' ['+g+']':'');
-    l.appendChild(x);l.appendChild(t);box.appendChild(l);
-  });
-  kCount();
-}
-function kCount(){$('kInfo').textContent=kAllCh.filter(function(c){return c.on}).length+' ticked of '+kAllCh.length+' loaded'+(kShown.length===300?' (first 300 matches shown, search to find others)':'')}
-function kAll(v){kShown.forEach(function(c){c.on=v});kRender()}
-function kSetGroup(){var g=$('kGroup').value.trim().replace(/"/g,"'");kAllCh.forEach(function(c){if(c.on)c.g=g});kRender()}
-function kReset(){kAllCh=[];kShown=[];$('kQ').value='';$('kUrl').value='';$('kEvery').checked=false;kRender()}
 setInterval(function(){if(S.token&&!$('panel').classList.contains('hide')&&S.tab==='o')load()},60000);
 </script>
 </body>
