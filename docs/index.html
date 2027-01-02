@@ -32,6 +32,11 @@
   button.sm{padding:6px 10px;font-size:13px}
   summary{cursor:pointer;color:#9fb0d0;margin-top:14px}
   .box{background:#141c36;border-radius:10px;padding:12px;margin-top:14px}
+  .krow{display:flex;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid #222c4d}
+  .krow label{flex:1;margin:0;min-width:0;overflow-wrap:anywhere}
+  .krow input[type=checkbox]{width:auto}
+  .krow input.kpos{width:68px;padding:5px;font-size:14px;text-align:center}
+  .krow button:disabled{opacity:.35;cursor:default}
 </style>
 </head>
 <body>
@@ -69,7 +74,9 @@
     <label>Only if a link is refused: keep it in the box above and choose its downloaded file</label><input type="file" onchange="kFile(this)">
     <div id="kList"></div>
     <input id="kQ" placeholder="Search channel or group" oninput="kRender()">
-    <div id="kRes" style="max-height:300px;overflow:auto"></div><div class="meta" id="kInfo"></div>
+    <label><input type="checkbox" id="kOnly" style="width:auto" onchange="kRender()"> Show ticked channels only (to arrange the order)</label>
+    <div class="meta">Order: use ▲ ▼, or type a new number in a channel's box. The order applies to picked channels, not to "ALL channels of this link".</div>
+    <div id="kRes" style="max-height:60vh;overflow:auto;margin-top:8px"></div><div class="meta" id="kInfo"></div>
     <div class="row"><button class="gray" onclick="kAll(true)">Tick all shown</button><button class="gray" onclick="kAll(false)">Untick all shown</button></div>
     <div class="row"><input id="kGroup" placeholder="Group name (optional)" style="flex:1"><button class="gray" onclick="kSetGroup()">Set group for ticked</button></div>
     <label>Code (optional for a new code, empty = generated)</label><input id="pCode" maxlength="64" autocomplete="off">
@@ -519,19 +526,41 @@ function kRender(){
     w.appendChild(btn('Remove link','no sm',function(){kLinks=kLinks.filter(function(y){return y!==l});kAllCh=kAllCh.filter(function(c){return c.src!==l.url});kRender()}));
     d.appendChild(w);links.appendChild(d);
   });
-  var q=$('kQ').value.trim().toLowerCase(),box=$('kRes');box.innerHTML='';
-  kShown=kAllCh.filter(function(c){return (c.name+' '+(c.g||c.group)).toLowerCase().indexOf(q)>=0}).slice(0,300);
+  var q=$('kQ').value.trim().toLowerCase(),box=$('kRes'),top=box.scrollTop,only=$('kOnly').checked;
+  var frag=document.createDocumentFragment(),urls=kLinks.map(function(y){return y.url}),pos={},total={};
+  kShown=kAllCh.filter(function(c){return (!only||c.on)&&(c.name+' '+(c.g||c.group)).toLowerCase().indexOf(q)>=0});
+  if(only)kShown.sort(function(a,b){return urls.indexOf(a.src)-urls.indexOf(b.src)});
+  var num=new Map();
+  kAllCh.forEach(function(c){if(c.on){total[c.src]=(total[c.src]||0)+1;num.set(c,total[c.src])}});
   kShown.forEach(function(c){
-    var l=el('label'),x=el('input'),g=c.g||c.group;l.style.display='block';x.type='checkbox';x.style.width='auto';x.checked=c.on;
-    x.onchange=function(){c.on=x.checked;kCount()};l.appendChild(x);
-    l.appendChild(el('span',' '+c.name+(g?' ['+g+']':'')+(kLinks.length>1?' (link '+(kLinks.map(function(y){return y.url}).indexOf(c.src)+1)+')':'')));box.appendChild(l);
+    var r=el('div','','krow'),l=el('label'),x=el('input'),g=c.g||c.group;x.type='checkbox';x.checked=c.on;
+    x.onchange=function(){c.on=x.checked;kRender()};l.appendChild(x);
+    l.appendChild(el('span',' '+c.name+(g?' ['+g+']':'')+(kLinks.length>1?' (link '+(urls.indexOf(c.src)+1)+')':'')));r.appendChild(l);
+    if(c.on){
+      var n=num.get(c),i=el('input','','kpos');i.type='number';i.min=1;i.max=total[c.src];i.value=n;i.title='Position';
+      i.onchange=function(){kMove(c,Number(i.value))};
+      var up=btn('▲','gray sm',function(){kMove(c,n-1)}),dn=btn('▼','gray sm',function(){kMove(c,n+1)});
+      up.disabled=n===1;dn.disabled=n===total[c.src];
+      r.appendChild(i);r.appendChild(up);r.appendChild(dn);
+    }
+    frag.appendChild(r);
   });
+  box.innerHTML='';box.appendChild(frag);box.scrollTop=top;
   kCount();
 }
-function kCount(){$('kInfo').textContent=kAllCh.filter(function(c){return c.on}).length+' ticked of '+kAllCh.length+' listed'+(kShown.length===300?' (first 300 matches shown)':'')}
+// Moves a ticked channel to position "to" among the ticked channels of the same link. Unticked ones stay where they are.
+function kMove(c,to){
+  var list=kAllCh.filter(function(x){return x.on&&x.src===c.src}),from=list.indexOf(c);
+  if(from<0||!(to>=1)){kRender();return}
+  to=Math.min(list.length,Math.floor(to))-1;
+  list.splice(from,1);list.splice(to,0,c);
+  var k=0;kAllCh=kAllCh.map(function(x){return x.on&&x.src===c.src?list[k++]:x});
+  kRender();
+}
+function kCount(){$('kInfo').textContent=kAllCh.filter(function(c){return c.on}).length+' ticked of '+kAllCh.length+' channels ('+kShown.length+' shown)'}
 function kAll(v){kShown.forEach(function(c){c.on=v});kRender()}
 function kSetGroup(){var g=$('kGroup').value.trim().replace(/"/g,"'");kAllCh.forEach(function(c){if(c.on)c.g=g});kRender()}
-function kReset(){kAllCh=[];kShown=[];kLinks=[];kEdit=null;['kQ','kUrl','pCode','pName','kGroup'].forEach(function(i){$(i).value=''});$('pMax').value='1';$('pDays').value='30';$('pSave').textContent='Create code';$('pTitle').textContent='New access code';kRender()}
+function kReset(){kAllCh=[];kShown=[];kLinks=[];kEdit=null;['kQ','kUrl','pCode','pName','kGroup'].forEach(function(i){$(i).value=''});$('kOnly').checked=false;$('pMax').value='1';$('pDays').value='30';$('pSave').textContent='Create code';$('pTitle').textContent='New access code';kRender()}
 function pEdit(h){
   var p=ISSUED[h];
   api('GET','/vault/'+p.list).then(function(v){
